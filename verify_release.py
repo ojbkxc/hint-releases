@@ -17,6 +17,8 @@ LINE = re.compile(
     r'([0-9a-f]{64})[ \t]+\*?([a-z0-9][a-z0-9_.-]{0,127}\.exe)',
     re.ASCII | re.IGNORECASE,
 )
+VERSION_NUMBER = r'(?:0|[1-9][0-9]{0,8})'
+RELEASE_VERSION = re.compile(rf'v?({VERSION_NUMBER}\.{VERSION_NUMBER}\.{VERSION_NUMBER})')
 
 
 def open_regular(path):
@@ -58,14 +60,46 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+
+def parse_release_version(value):
+    match = RELEASE_VERSION.fullmatch(value)
+    if match is None:
+        raise argparse.ArgumentTypeError('expected a stable release version, e.g. 1.2.16 or v1.2.16')
+    return match.group(1)
+
+
+def validate_release_layout(directory, version, records):
+    """Require the exact two installer names used by stable hint releases."""
+    alias = 'hint-latest-setup.exe'
+    versioned = f'hint_{version}_x64-setup.exe'
+    names = {alias, versioned}
+    manifest_names = {name for name, _ in records.values()}
+    if manifest_names != names:
+        raise ValueError(f'{MANIFEST}: expected only {alias} and {versioned}')
+    if not hmac.compare_digest(records[alias][1], records[versioned][1]):
+        raise ValueError('latest alias and versioned installer have different manifest hashes')
+    local_names = {path.name for path in directory.iterdir() if path.name.lower().endswith('.exe')}
+    missing, unexpected = names - local_names, local_names - names
+    if missing or unexpected:
+        raise ValueError(
+            f'unexpected release contents; missing: {sorted(missing)!r}; '
+            f'unlisted installers: {sorted(unexpected)!r}'
+        )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path, help='folder containing SHA256SUMS.txt and download(s)')
-    parser.add_argument('--file', action='append', default=[], metavar='NAME',
-                        help='check only the named manifest entry (repeatable)')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--file', action='append', default=[], metavar='NAME',
+                      help='check only the named manifest entry (repeatable)')
+    mode.add_argument('--release-version', type=parse_release_version, metavar='VERSION',
+                      help='validate the complete stable release layout, then verify both installers')
     args = parser.parse_args(argv)
     try:
         records = load_manifest(args.directory / MANIFEST)
+        if args.release_version:
+            validate_release_layout(args.directory, args.release_version, records)
         if args.file:
             names = list(dict.fromkeys(name.lower() for name in args.file))
             if any(name not in records for name in names):

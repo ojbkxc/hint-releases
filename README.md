@@ -27,7 +27,7 @@ Write-Output "OK: $file"
 py -3 .\verify_release.py "C:\path\to\downloads" --file hint-latest-setup.exe
 ```
 
-发布人员下载齐全部安装包时，可以省略 `--file`，逐一核验清单中列出的安装包。校验只读取文件，不运行安装程序。
+省略 `--file` 时，脚本校验清单中列出的所有安装包；校验只读取文件，不运行安装程序。发布人员请使用下方的严格模式。
 
 **校验值一致不代表发布者身份已验证。** SHA-256 可以发现文件与校验表不一致，但不能替代数字签名。请只从上述官方发布页获取文件；如 Windows 显示签名无效或来源不可信，不要绕过警告。
 
@@ -42,6 +42,14 @@ $sig.SignerCertificate | Format-List Subject, Thumbprint
 确认 `Status` 为 `Valid`，且证书发布者或指纹能与独立可信的发布方信息匹配。若为 `NotSigned`、状态非 `Valid`，或无法核实发布者，哈希一致也不能补足身份验证。参阅 [Microsoft Authenticode 验证说明](https://learn.microsoft.com/powershell/module/microsoft.powershell.security/get-authenticodesignature)。
 
 ## 发布自查
+
+把本次发布的两个安装包与清单放在单独的目录，并以实际发布标签运行严格校验：
+
+```powershell
+py -3 .\verify_release.py "C:\path\to\release" --release-version v1.2.16
+```
+
+严格模式只接受与标签对应的 `hint_<版本>_x64-setup.exe` 和 `hint-latest-setup.exe`，要求两者的清单哈希相同，再独立核验两个文件。目录里遗漏或混入其他 `.exe` 也会报错，可避免把旧安装包或错误别名一并发布。
 
 - 确认标签、版本号、安装包架构和更新说明一致，且固定版本和 `latest` 别名是同一份安装程序。
 - 如已配置发布签名，先签名并在干净的 Windows 环境验证，再对最终资产生成 `SHA256SUMS.txt`。不要用测试证书伪装成正式签名。

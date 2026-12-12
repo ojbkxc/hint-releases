@@ -76,6 +76,58 @@ class VerifierTests(unittest.TestCase):
                 self.manifest.write_bytes(data)
                 self.assertEqual(self.verify().returncode, 2)
 
+    def create_versioned_asset(self, payload=PAYLOAD, version='1.2.16'):
+        versioned = self.folder / f'hint_{version}_x64-setup.exe'
+        versioned.write_bytes(payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        with self.manifest.open('a', encoding='utf-8') as handle:
+            handle.write(f'{digest}  {versioned.name}\n')
+        return versioned
+
+    def test_release_gate_verifies_both_assets(self):
+        self.create_versioned_asset()
+        for version in ('1.2.16', 'v1.2.16'):
+            with self.subTest(version=version):
+                result = self.verify('--release-version', version)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.count('OK:'), 2)
+
+    def test_release_gate_rejects_nonidentical_alias_even_if_hashes_match(self):
+        self.create_versioned_asset(payload=b'another individually valid installer')
+        self.assertEqual(self.verify().returncode, 0)
+        result = self.verify('--release-version', '1.2.16')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('different manifest hashes', result.stderr)
+
+    def test_release_gate_rejects_wrong_version(self):
+        self.create_versioned_asset(version='1.2.15')
+        result = self.verify('--release-version', '1.2.16')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('hint_1.2.16_x64-setup.exe', result.stderr)
+
+    def test_release_gate_rejects_stale_unlisted_installer_or_missing_asset(self):
+        versioned = self.create_versioned_asset()
+        old = self.folder / 'hint_1.2.15_x64-setup.EXE'
+        old.write_bytes(PAYLOAD)
+        versioned.unlink()
+        result = self.verify('--release-version', '1.2.16')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unlisted installers: ['hint_1.2.15_x64-setup.EXE']", result.stderr)
+        self.assertIn("missing: ['hint_1.2.16_x64-setup.exe']", result.stderr)
+
+    def test_release_gate_checks_payload_after_matching_manifest(self):
+        versioned = self.create_versioned_asset()
+        versioned.write_bytes(b'tampered')
+        result = self.verify('--release-version', '1.2.16')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('SHA-256 mismatch', result.stderr)
+
+    def test_release_gate_rejects_invalid_options(self):
+        for args in (('--release-version', '../1.2.16'), ('--release-version', '1.2.16-rc.1'),
+                     ('--release-version', '1.2.16', '--file', self.asset.name)):
+            with self.subTest(args=args):
+                self.assertEqual(self.verify(*args).returncode, 2)
+
     def test_symlink_asset(self):
         target = self.folder / 'target.exe'
         self.asset.rename(target)
