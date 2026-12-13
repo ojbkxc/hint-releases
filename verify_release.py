@@ -34,8 +34,11 @@ def load_manifest(path):
     if len(data) > MAX_MANIFEST:
         raise ValueError(f'{MANIFEST}: exceeds {MAX_MANIFEST} bytes')
     records = {}
-    for number, line in enumerate(data.decode('utf-8-sig').splitlines(), 1):
-        if not line.strip():
+    # Parse the same physical lines as the Windows checksum instructions.
+    # splitlines() also accepts form feeds and Unicode separators.
+    text = data.decode('utf-8-sig').replace('\r\n', '\n')
+    for number, line in enumerate(text.split('\n'), 1):
+        if not line.strip(' \t'):
             continue
         match = LINE.fullmatch(line)
         if not match:
@@ -55,8 +58,12 @@ def load_manifest(path):
 def sha256_file(path):
     digest = hashlib.sha256()
     with open_regular(path) as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b''):
+        block = stream.read(1024 * 1024)
+        if not block:
+            raise ValueError('installer is empty')
+        while block:
             digest.update(block)
+            block = stream.read(1024 * 1024)
     return digest.hexdigest()
 
 

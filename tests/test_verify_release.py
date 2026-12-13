@@ -48,6 +48,24 @@ class VerifierTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('SHA-256 mismatch', result.stderr)
 
+    def test_empty_payload_is_not_a_verified_installer_even_with_matching_hash(self):
+        digest = hashlib.sha256(b'').hexdigest()
+        self.asset.write_bytes(b'')
+        self.manifest.write_text(f'{digest}  {self.asset.name}\n')
+        self.create_versioned_asset(payload=b'')
+        for args in (('--file', self.asset.name), ('--release-version', '1.2.16')):
+            with self.subTest(args=args):
+                result = self.verify(*args)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('installer is empty', result.stderr)
+
+    def test_manifest_rejects_non_line_break_separators(self):
+        for separator in ('\x0b', '\x0c', '\u2028', '\u2029'):
+            with self.subTest(separator=separator):
+                self.manifest.write_text(f'{SUM}  {self.asset.name}{separator}{SUM}  versioned.exe\n',
+                                         encoding='utf-8')
+                self.assertEqual(self.verify('--file', self.asset.name).returncode, 2)
+
     def test_missing_asset(self):
         self.asset.unlink()
         self.assertEqual(self.verify().returncode, 1)
@@ -172,6 +190,12 @@ class PowerShellInstructionsTests(unittest.TestCase):
             duplicate = run()
             self.assertNotEqual(duplicate.returncode, 0)
             self.assertIn('Expected exactly one checksum entry', duplicate.stderr)
+
+            asset.write_bytes(b'')
+            manifest.write_text(f'{hashlib.sha256(b"").hexdigest()}  {asset.name}\n', encoding='utf-8')
+            empty = run()
+            self.assertNotEqual(empty.returncode, 0)
+            self.assertIn('Expected a nonempty installer file', empty.stderr)
 
 
 if __name__ == '__main__':

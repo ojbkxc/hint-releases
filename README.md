@@ -16,7 +16,9 @@ $pattern = '^(?<sha>[0-9A-Fa-f]{64})[ \t]+\*?' + [regex]::Escape($file) + '$'
 $entries = @(Select-String -LiteralPath .\SHA256SUMS.txt -Pattern $pattern -ErrorAction Stop)
 if ($entries.Count -ne 1) { throw 'Expected exactly one checksum entry' }
 $expected = $entries[0].Matches[0].Groups['sha'].Value
-$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path . $file) -ErrorAction Stop).Hash
+$asset = Get-Item -LiteralPath (Join-Path . $file) -ErrorAction Stop
+if ($asset.PSIsContainer -or $asset.Length -eq 0) { throw 'Expected a nonempty installer file' }
+$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $asset.FullName -ErrorAction Stop).Hash
 if ($actual -ne $expected) { throw 'SHA-256 mismatch' }
 Write-Output "OK: $file"
 ```
@@ -27,7 +29,7 @@ Write-Output "OK: $file"
 py -3 .\verify_release.py "C:\path\to\downloads" --file hint-latest-setup.exe
 ```
 
-省略 `--file` 时，脚本校验清单中列出的所有安装包；校验只读取文件，不运行安装程序。发布人员请使用下方的严格模式。
+省略 `--file` 时，脚本校验清单中列出的所有安装包。空安装包即使哈希与清单相符也会被拒绝；校验只读取文件，不运行安装程序。发布人员请使用下方的严格模式。
 
 **校验值一致不代表发布者身份已验证。** SHA-256 可以发现文件与校验表不一致，但不能替代数字签名。请只从上述官方发布页获取文件；如 Windows 显示签名无效或来源不可信，不要绕过警告。
 
@@ -57,3 +59,5 @@ py -3 .\verify_release.py "C:\path\to\release" --release-version v1.2.16
 - 安装、升级、回滚和卸载的验证应在发布前的 Windows 环境完成。本仓库脚本不替代这些步骤。
 
 维护者测试：`python3 -m unittest discover -s tests -v`。
+
+GitHub Actions 会在推送到 `main` 和针对 `main` 的拉取请求上，使用 Linux 和 Windows 运行这些测试。测试用临时生成的合成文件检查严格校验，Windows 还会运行上面的 PowerShell 校验示例。工作流不会下载、运行或发布任何安装包。
