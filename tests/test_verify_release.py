@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from verify_release import open_regular
+
 VERIFIER = Path(__file__).resolve().parents[1] / 'verify_release.py'
 PAYLOAD = b'not an installer; never executed\n'
 SUM = hashlib.sha256(PAYLOAD).hexdigest()
@@ -72,6 +74,32 @@ class VerifierTests(unittest.TestCase):
 
     def test_unlisted_selection(self):
         self.assertEqual(self.verify('--file', 'different.exe').returncode, 2)
+
+    def test_expected_sha256_rejects_different_manifest_even_when_payload_matches(self):
+        self.assertEqual(self.verify('--file', self.asset.name).returncode, 0)
+        result = self.verify('--file', self.asset.name, '--expected-sha256', 'a' * 64)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('manifest SHA-256 differs', result.stderr)
+        self.assertNotIn('OK:', result.stdout)
+        self.assertEqual(
+            self.verify('--file', self.asset.name, '--expected-sha256', SUM.upper()).returncode, 0,
+        )
+
+    def test_expected_sha256_binds_both_release_assets_and_still_checks_bytes(self):
+        versioned = self.create_versioned_asset()
+        args = ('--release-version', 'v1.2.16', '--expected-sha256', SUM)
+        self.assertEqual(self.verify(*args).stdout.count('OK:'), 2)
+        versioned.write_bytes(b'not the verified payload')
+        result = self.verify(*args)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('SHA-256 mismatch', result.stderr)
+
+    def test_expected_sha256_rejects_invalid_digest_and_ambiguous_selection(self):
+        for args in (('--expected-sha256', SUM),
+                     ('--expected-sha256', 'x' * 64, '--file', self.asset.name),
+                     ('--expected-sha256', SUM, '--file', self.asset.name, '--file', 'versioned.exe')):
+            with self.subTest(args=args):
+                self.assertEqual(self.verify(*args).returncode, 2)
 
     def test_no_manifest(self):
         self.manifest.unlink()
@@ -154,6 +182,22 @@ class VerifierTests(unittest.TestCase):
         except (NotImplementedError, OSError) as exc:
             self.skipTest(f'symlinks unavailable: {exc}')
         self.assertEqual(self.verify().returncode, 1)
+
+    def test_open_regular_rejects_download_that_changes_during_read(self):
+        with self.assertRaisesRegex(ValueError, 'file changed during verification'):
+            with open_regular(self.asset) as stream:
+                self.assertEqual(stream.read(), PAYLOAD)
+                with self.asset.open('ab') as download:
+                    download.write(b'more bytes from a download still in progress')
+
+    def test_symlink_manifest(self):
+        target = self.folder / 'another-manifest.txt'
+        self.manifest.rename(target)
+        try:
+            self.manifest.symlink_to(target)
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f'symlinks unavailable: {exc}')
+        self.assertEqual(self.verify().returncode, 2)
 
 
 class PowerShellInstructionsTests(unittest.TestCase):

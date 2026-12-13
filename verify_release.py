@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Verify hint installer bytes against the SHA-256 manifest from a release."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import hmac
+import os
 from pathlib import Path
 import re
 import stat
@@ -17,15 +19,36 @@ LINE = re.compile(
     r'([0-9a-f]{64})[ \t]+\*?([a-z0-9][a-z0-9_.-]{0,127}\.exe)',
     re.ASCII | re.IGNORECASE,
 )
+SHA256_HEX = re.compile(r'[0-9a-fA-F]{64}')
 VERSION_NUMBER = r'(?:0|[1-9][0-9]{0,8})'
 RELEASE_VERSION = re.compile(rf'v?({VERSION_NUMBER}\.{VERSION_NUMBER}\.{VERSION_NUMBER})')
 
 
+def file_state(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+@contextmanager
 def open_regular(path):
-    """Do not follow symlinks or block on a special file in the download folder."""
-    if not stat.S_ISREG(path.lstat().st_mode):
+    """Read a regular file and fail if it changes during verification."""
+    initial = path.lstat()
+    if not stat.S_ISREG(initial.st_mode):
         raise ValueError(f'{path.name}: not a regular file')
-    return path.open('rb')
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
+    flags |= getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    with open(path, 'rb', opener=lambda name, _: os.open(name, flags)) as stream:
+        opened = os.fstat(stream.fileno())
+        # Windows can report different file IDs for a path and a handle. Compare
+        # each API's snapshot against itself after reading; use size across APIs.
+        same_file = (opened.st_size == initial.st_size if os.name == 'nt'
+                     else file_state(opened) == file_state(initial))
+        if not stat.S_ISREG(opened.st_mode) or not same_file:
+            raise ValueError(f'{path.name}: file changed before it could be read; retry')
+        yield stream
+        final = path.lstat()
+        if (not stat.S_ISREG(final.st_mode) or file_state(final) != file_state(initial)
+                or file_state(os.fstat(stream.fileno())) != file_state(opened)):
+            raise ValueError(f'{path.name}: file changed during verification; retry')
 
 
 def load_manifest(path):
@@ -75,6 +98,12 @@ def parse_release_version(value):
     return match.group(1)
 
 
+def parse_expected_sha256(value):
+    if SHA256_HEX.fullmatch(value) is None:
+        raise argparse.ArgumentTypeError('expected exactly 64 hexadecimal characters')
+    return value.lower()
+
+
 def validate_release_layout(directory, version, records):
     """Require the exact two installer names used by stable hint releases."""
     alias = 'hint-latest-setup.exe'
@@ -102,7 +131,11 @@ def main(argv=None):
                       help='check only the named manifest entry (repeatable)')
     mode.add_argument('--release-version', type=parse_release_version, metavar='VERSION',
                       help='validate the complete stable release layout, then verify both installers')
+    parser.add_argument('--expected-sha256', type=parse_expected_sha256, metavar='HASH',
+                        help='also check a trusted SHA-256 for one --file or one --release-version')
     args = parser.parse_args(argv)
+    if args.expected_sha256 is not None and not (len(args.file) == 1 or args.release_version):
+        parser.error('--expected-sha256 requires exactly one --file or --release-version')
     try:
         records = load_manifest(args.directory / MANIFEST)
         if args.release_version:
@@ -114,6 +147,10 @@ def main(argv=None):
             records = [records[name] for name in names]
         else:
             records = list(records.values())
+        if args.expected_sha256 is not None:
+            for name, expected in records:
+                if not hmac.compare_digest(args.expected_sha256, expected):
+                    raise ValueError(f'{name}: manifest SHA-256 differs from the separately trusted SHA-256')
     except (OSError, ValueError) as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
         return 2
