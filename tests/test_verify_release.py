@@ -35,6 +35,19 @@ class VerifierTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'OK: {self.asset.name}', result.stdout)
 
+    def test_hashes_exact_blocks_and_short_last_read(self):
+        block = b'a' * (1024 * 1024)
+        for tail in (b'', b'xyz'):
+            with self.subTest(tail=tail):
+                payload = block + block + tail
+                self.asset.write_bytes(payload)
+                digest = hashlib.sha256(payload).hexdigest()
+                self.manifest.write_text(f'{digest}  {self.asset.name}\n')
+                result = self.verify()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.asset.write_bytes(payload[:-1] + b'!')
+                self.assertEqual(self.verify().returncode, 1)
+
     def test_bom_crlf_binary_marker_and_uppercase_hash(self):
         self.manifest.write_bytes(f'\ufeff{SUM.upper()} *{self.asset.name}\r\n'.encode())
         self.assertEqual(self.verify().returncode, 0)

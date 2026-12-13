@@ -81,12 +81,14 @@ def load_manifest(path):
 def sha256_file(path):
     digest = hashlib.sha256()
     with open_regular(path) as stream:
-        block = stream.read(1024 * 1024)
-        if not block:
+        # Reuse one buffer across the entire installer, including the short final read.
+        block = memoryview(bytearray(1024 * 1024))
+        count = stream.readinto(block)
+        if not count:
             raise ValueError('installer is empty')
-        while block:
-            digest.update(block)
-            block = stream.read(1024 * 1024)
+        while count:
+            digest.update(block[:count])
+            count = stream.readinto(block)
     return digest.hexdigest()
 
 
